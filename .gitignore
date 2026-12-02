@@ -1,0 +1,40 @@
+# Personlig data: träningsdatabasen (med Garmin- och Wahoo-nycklar), FIT-filer och loggar
+data/*
+!data/seed.example.json
+*.sqlite
+*.sqlite-*
+*.fit
+*.log
+
+# Hemligheter och lokala inställningar
+.env
+.env.*
+*.pem
+*.key
+mobiladress.txt
+.claude/settings.local.json
+.claude/settings.json
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.impeccable/live/sessions/
+.impeccable/live/annotations/
+
+# Verktyg och skräp
+_to_delete/
+__pycache__/
+*.pyc
+.DS_Store
+
+.Rhistory
+
+# Designverktyg och AI-assistenters lokala filer (tredjepartskod, inte en del av appen)
+.agent/
+.agents/
+.gemini/
+.codex/
+.claude/
+.impeccable/
+
+# Personligt: produktbeskrivning med mina mål och min egen startprofil
+PRODUCT.md
+data/seed.json

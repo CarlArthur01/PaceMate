@@ -1,0 +1,5 @@
+{
+  "profile": {"city": "Stockholm", "lat": 59.33, "lon": 18.07, "hours_per_week": 5, "weekly_run_km": 20,
+              "has_gym": true, "has_bike": false, "has_trainer": false, "has_power_meter": false},
+  "goals": [{"title": "Halvmaraton", "date": "2027-06-01", "distance_km": 21.1, "is_primary": true}]
+}

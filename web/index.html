@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pacemate</title>
+<meta name="theme-color" content="#070B09">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#idag"><img src="/icon.svg" alt="">Pacemate</a>
+  <nav id="nav" class="navpill" aria-label="Huvudmeny">
+    <a href="#idag" data-r="idag">Idag</a>
+    <a href="#vecka" data-r="vecka">Vecka</a>
+    <a href="#analys" data-r="analys">Analys</a>
+    <a href="#pass" data-r="pass">Pass</a>
+    <a href="#coach" data-r="coach">Coach</a>
+    <a href="#mal" data-r="mal">Mål</a>
+  </nav>
+  <div class="right">
+    <a href="#installningar" data-r="installningar" class="iconbtn" aria-label="Inställningar" title="Inställningar"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></a>
+    <button id="topsync">Synka pass</button>
+  </div>
+</header>
+<main id="main" tabindex="-1"></main>
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="Passdetaljer" inert></aside>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/app.js"></script>
+<script src="/charts.js"></script>
+<script src="/routemap.js"></script>
+<script src="/passview.js"></script>
+<script src="/ui.js"></script>
+</body>
+</html>
