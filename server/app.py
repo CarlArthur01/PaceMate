@@ -164,20 +164,54 @@ def api_activity(q, body, aid):
 
 
 def api_strength_kind(q, body, aid):
-    """Du anger själv vad ett styrkepass var: legs, upper, full, core, eller null för att låta klockan avgöra."""
+    """Du anger själv vilka muskelgrupper ett styrkepass tränade: legs, push, pull, core (flera går bra).
+    Tom lista låter klockan avgöra igen."""
     if not db.one("SELECT 1 FROM activities WHERE id=? AND user_id=? AND sport='strength'", (aid, UID)):
         raise Bad("Passet finns inte eller är inget styrkepass.")
-    k = body.get("kind")
-    if k not in analysis.STRENGTH_LABELS and k is not None:
-        raise Bad("Okänd typ.")
+    groups = body.get("groups")
+    if groups is None and body.get("kind"):
+        groups = analysis._norm_groups(body["kind"])
+    groups = [g for g in analysis.GROUPS if g in (groups or [])]
     sk = db.get(UID, "strength_kinds", {}) or {}
-    if k:
-        sk[str(aid)] = k
+    if groups:
+        sk[str(aid)] = groups
     else:
         sk.pop(str(aid), None)
     db.put(UID, "strength_kinds", sk)
     after_change()
     return analysis.strength_info(UID, aid)
+
+
+def soreness_list():
+    s = analysis.soreness(UID)
+    return [{"group": g, "label": analysis.GROUP_LABELS[g], "until": s[g]} for g in analysis.GROUPS if g in s]
+
+
+def api_soreness_get(q, body):
+    return {"active": soreness_list(), "groups": [{"group": g, "label": analysis.GROUP_LABELS[g], "hint": analysis.GROUP_HINTS[g]} for g in analysis.GROUPS]}
+
+
+def api_soreness(q, body):
+    """Snabbval: träningsvärk i en muskelgrupp. Gäller i dag och i morgon (värken brukar släppa på 1–3 dygn).
+    Tryck igen för att ta bort. Veckan planeras om direkt."""
+    g = body.get("group")
+    if g not in analysis.GROUPS:
+        raise Bad("Okänd muskelgrupp.")
+    today = dt.date.today()
+    active = g in analysis.soreness(UID)
+    if active and not body.get("on"):
+        for n in analysis.active_notes(UID):
+            if n["kind"] == "soreness" and n["body_part"] == g:
+                db.run("UPDATE notes SET active_until=? WHERE id=?", ((today - dt.timedelta(days=1)).isoformat(), n["id"]))
+            elif n["kind"] != "soreness" and g in analysis.soreness_groups_of_note(n):
+                db.run("UPDATE notes SET active_until=? WHERE id=?", ((today - dt.timedelta(days=1)).isoformat(), n["id"]))
+    else:
+        days = max(1, min(4, int(body.get("days") or 2)))
+        db.run("INSERT INTO notes(user_id,ts,kind,text,body_part,severity,active_until) VALUES(?,?,?,?,?,?,?)",
+               (UID, time.time(), "soreness", "Träningsvärk: %s" % analysis.GROUP_LABELS[g].lower(), g, 1,
+                (today + dt.timedelta(days=days - 1)).isoformat()))
+    after_change()
+    return {"active": soreness_list()}
 
 
 def api_streams(q, body, aid):
@@ -370,7 +404,8 @@ def api_agent_cfg(q, body):
 ROUTES = [
     ("GET", "/api/state", api_state), ("GET", "/api/week", api_week), ("POST", "/api/week/replan", api_replan),
     ("POST", "/api/session/", api_session), ("GET", "/api/session/", api_session_get), ("GET", "/api/today", api_today),
-    ("GET", "/api/analysis", api_analysis), ("GET", "/api/activity/", api_activity), ("GET", "/api/streams/", api_streams), ("POST", "/api/strengthkind/", api_strength_kind), ("POST", "/api/exlog", api_exlog), ("GET", "/api/activities", api_activities), ("GET", "/api/insights", api_insights), ("GET", "/api/fitness", api_fitness),
+    ("GET", "/api/analysis", api_analysis), ("GET", "/api/activity/", api_activity), ("GET", "/api/streams/", api_streams), ("POST", "/api/strengthkind/", api_strength_kind),
+    ("GET", "/api/soreness", api_soreness_get), ("POST", "/api/soreness", api_soreness), ("POST", "/api/exlog", api_exlog), ("GET", "/api/activities", api_activities), ("GET", "/api/insights", api_insights), ("GET", "/api/fitness", api_fitness),
     ("POST", "/api/profile", api_profile), ("POST", "/api/goals", api_goal_save), ("DELETE", "/api/goals/", api_goal_delete),
     ("GET", "/api/connections", api_connections), ("POST", "/api/connections/", api_conn_save),
     ("DELETE", "/api/connections/", api_conn_delete), ("POST", "/api/sync", api_sync),
@@ -478,12 +513,26 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_any("DELETE")
 
 
+def background_upgrade():
+    try:
+        if db.get(UID, "streams_version") != streams.VERSION:
+            print("Läser om sparade pass i bakgrunden ...")
+            streams.upgrade(UID)
+            after_change()
+            print("Klart: sparade pass omlästa.")
+    except Exception:
+        traceback.print_exc()
+
+
 def main():
     db.init()
     for g in db.q("SELECT id,title FROM goals WHERE distance_km IS NULL"):       # mål sparade utan distans
         if known_distance(g["title"]):
             db.run("UPDATE goals SET distance_km=? WHERE id=?", (known_distance(g["title"]), g["id"]))
-    streams.upgrade(UID)                       # läser om sparade FIT-filer om analysen ändrats
+    if not db.get(UID, "upper_split_v1"):      # överkropp planeras nu som push och pull: gamla önskemål om "överkropp" behövs inte
+        db.put(UID, "plan_requests", [r for r in (db.get(UID, "plan_requests", []) or []) if r.get("kind") != "strength_upper"])
+        db.put(UID, "upper_split_v1", True)
+        after_change()
     if fitness.cleanup_profile(UID) | fitness.record_tests(UID):
         db.run("DELETE FROM cache WHERE key LIKE 'hrmax:%'")
         after_change()
@@ -495,6 +544,9 @@ def main():
         db.put(UID, "plan_version", PLAN_VERSION)
     threading.Thread(target=auto_sync_loop, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    # Omläsning av sparade FIT-filer efter en uppdatering görs i bakgrunden: filerna kan ligga i iCloud och ta tid att
+    # hämta, och appen ska svara direkt. Planen räknas om när det är klart.
+    threading.Thread(target=background_upgrade, daemon=True).start()
     print("Pacemate körs på http://localhost:%d  (avsluta med Ctrl+C)" % PORT)
     try:
         srv.serve_forever()

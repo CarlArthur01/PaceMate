@@ -159,6 +159,34 @@ label.check input{width:auto;accent-color:var(--accent)}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .legend i.okmark{border:2px solid var(--accent);background:transparent}
 
+/* Fas på veckosidan */
+.phase .phase-top{display:flex;justify-content:space-between;align-items:flex-end;gap:8px 18px;flex-wrap:wrap}
+.phase .kicker{color:var(--accent);font-weight:500;font-size:.88rem;margin-bottom:4px}
+.phase h2{margin:0}
+.phase .phase-top p{margin:0}
+.phase-info{max-width:68ch;color:#CBD7D1;margin:12px 0 18px}
+.phasebar{position:relative;display:flex;gap:3px;height:10px;margin:6px 0 14px}
+.phasebar .seg{flex-basis:0;min-width:6px;border-radius:3px;background:var(--line2)}
+.phasebar .seg.on{background:rgba(91,239,168,.38)}
+.phasebar .dl{position:absolute;top:-3px;width:2px;height:16px;margin-left:-1px;border-radius:1px;background:var(--muted)}
+.phasebar .now{position:absolute;top:-6px;width:4px;height:22px;margin-left:-2px;border-radius:2px;background:var(--accent)}
+.phaselist{list-style:none;padding:0;margin:0 0 12px;display:grid;gap:2px}
+.phaselist li{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:12px;padding:7px 10px;border-radius:8px;font-size:.9rem;color:var(--muted)}
+.phaselist li.on{background:rgba(91,239,168,.07);color:var(--text)}
+.phaselist li.on .n{color:var(--accent);font-weight:600}
+.phaselist .w{text-align:right}
+.phase button.phase-why{margin-top:2px;padding-left:0;color:var(--accent)}
+.phaseall{margin:0 0 10px}
+#why{scroll-margin-top:150px}
+.phaseall summary{cursor:pointer;color:var(--muted);font-size:.88rem;padding:4px 0;width:max-content;list-style:none;display:flex;align-items:center;gap:7px}
+.phaseall summary::-webkit-details-marker{display:none}
+.phaseall summary::before{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .15s}
+.phaseall[open] summary::before{transform:rotate(45deg)}
+@media (prefers-reduced-motion:reduce){.phaseall summary::before{transition:none}}
+.phaseall[open] summary{margin-bottom:8px}
+.phase .phase-info{margin-bottom:16px}
+@media (max-width:560px){.phaselist li{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.phaselist .d{grid-row:2;font-size:.82rem}.phaselist .w{grid-row:1/3;align-self:center}}
+
 /* Sidopanel */
 .scrim{position:fixed;inset:0;background:rgba(2,5,4,.62);backdrop-filter:blur(3px);z-index:30;opacity:0;pointer-events:none;transition:opacity .18s}
 .scrim.on{opacity:1;pointer-events:auto}
@@ -441,3 +469,12 @@ details>summary::-webkit-details-marker{display:none}
 .pv-map .maplibregl-ctrl-attrib-button{filter:invert(1) brightness(.85);background-color:transparent;background-repeat:no-repeat;background-position:center}
 .pv-map .maplibregl-ctrl-attrib.maplibregl-compact{background:rgba(7,11,9,.8)}
 .pv-map .maplibregl-cooperative-gesture-screen{background:rgba(7,11,9,.6);color:var(--text);font:500 1rem var(--font)}
+
+/* Flervalsknappar: muskelgrupper och träningsvärk */
+.pill-btn{background:var(--raise);color:var(--text);border:1px solid var(--line2);border-radius:999px;padding:7px 14px;font-weight:500;font-size:.9rem;display:inline-flex;gap:8px;align-items:baseline}
+.pill-btn span{color:var(--muted);font-size:.78rem;font-weight:400}
+.pill-btn:hover{background:var(--raise2);border-color:rgba(91,239,168,.35)}
+.pill-btn.on{background:rgba(91,239,168,.14);border-color:rgba(91,239,168,.55);color:var(--accent)}
+.pill-btn.on span{color:#9fd9bb}
+.pill-btn.on::before{content:"✓";font-weight:700}
+.sore .pill-btn{padding:5px 12px;font-size:.85rem}

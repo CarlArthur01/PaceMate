@@ -127,21 +127,27 @@ def parse_full(data):
 
 # Garmins övningskategorier (FIT exercise_category) grupperade efter kroppsdel
 LEG_CATS = {1, 8, 10, 12, 15, 17, 20, 28}           # vadpress, marklyft, höftlyft, kettlebellsving, lårcurl, utfall, hopp, knäböj
-UPPER_CATS = {0, 7, 9, 14, 21, 22, 23, 24, 25, 26, 30}   # bänk, curl, flyes, sidolyft, chins, armhävning, rodd, axelpress, axelstabilitet, shrugs, triceps
+PUSH_CATS = {0, 9, 14, 22, 24, 30}                  # bänk, flyes, sidolyft, armhävning, axelpress, triceps
+PULL_CATS = {7, 21, 23, 25, 26}                     # curl, chins, rodd, axelstabilitet (face pull), shrugs
+UPPER_CATS = PUSH_CATS | PULL_CATS
 CORE_CATS = {4, 5, 6, 11, 13, 16, 19, 27}
 
 
 def strength_split(sets):
     """{"legs", "upper", "core", "kind"} från klockans övningsigenkänning. kind är legs, upper eller None (oklart)."""
-    n = {"legs": 0, "upper": 0, "core": 0}
+    n = {"legs": 0, "upper": 0, "core": 0, "push": 0, "pull": 0}
     for s in sets:
         c = s.get("category")
         if c in LEG_CATS:
             n["legs"] += 1
         elif c in UPPER_CATS:
             n["upper"] += 1
+            n["push" if c in PUSH_CATS else "pull"] += 1
         elif c in CORE_CATS:
             n["core"] += 1
+    total = n["legs"] + n["upper"] + n["core"]
+    # Grupper med minst 3 set eller en fjärdedel av de igenkända seten räknas som tränade.
+    n["groups"] = [g for g in ("legs", "push", "pull", "core") if n[g] >= 3 or (total and n[g] >= 0.25 * total and n[g] >= 2)]
     known = n["legs"] + n["upper"]
     n["kind"] = None
     if known >= 4:

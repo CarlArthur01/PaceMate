@@ -38,18 +38,24 @@ Du får en sammanfattning av användarens läge. Schemat byggs av en regelmotor:
 
 Svara med ENBART ett JSON-objekt, inget annat:
 {"reply": "ditt svar till användaren",
- "notes": [{"kind": "injury|feeling|info", "text": "kort", "body_part": "t.ex. vänster vad eller null", "severity": 0-3, "days": antal dagar noteringen ska gälla}],
+ "notes": [{"kind": "injury|soreness|feeling|info", "text": "kort", "body_part": "t.ex. vänster vad, för soreness en av legs/push/pull/core", "severity": 0-3, "days": antal dagar noteringen ska gälla}],
  "profile": {valfria nycklar av: hours_per_week, legs_per_week (benpass/vecka), upper_per_week (överkroppspass/vecka på lugna dagar, utöver konditionstiden), available_days (lista 0-6, 0=måndag), long_run_day (0-6), min_ride_temp_c, has_trainer, has_gym, has_bike},
  "skip": [id på pass som ska strykas],
  "move": [{"id": pass-id, "date": "ÅÅÅÅ-MM-DD"}],
- "add": [{"kind": "strength_legs|strength_upper|easy|cross|rest", "date": "ÅÅÅÅ-MM-DD"}],
- "strength_kind": [{"pass": id på genomfört styrkepass, "kind": "legs|upper|full|core"}],
+ "add": [{"kind": "strength_legs|strength_push|strength_pull|strength_upper|easy|cross|rest", "date": "ÅÅÅÅ-MM-DD"}],
+ "strength_kind": [{"pass": id på genomfört styrkepass, "groups": ["legs", "push", "pull", "core"] (de som tränades)}],
  "replan": true om veckan bör planeras om}
 Utelämna nycklar du inte behöver.
 add lägger in ett pass en viss dag (högst 14 dagar fram), eller vila med kind "rest". Använd det när användaren ber om ett pass
 eller en vilodag, eller när veckan saknar något som regelmotorn missat, t.ex. benstyrka. Följ ändå reglerna: ingen tung benstyrka
 dagen före ett hårt löppass. Ett struket pass gör dagen till vilodag. strength_kind rättar vad ett genomfört styrkepass var, när
 användaren säger det eller när klockans övningsdata (ben/överkropp nedan) är fel eller saknas.
+
+Styrka delas i muskelgrupper: legs (ben), push (bröst, axlar, triceps), pull (rygg, biceps) och core (bål). Regelmotorn
+lägger aldrig samma grupp två dagar i rad och benen helst med 72 timmar emellan. Säger användaren att ett pass var t.ex.
+push och bål, rätta med strength_kind. Säger användaren att hen har träningsvärk, registrera en note med kind "soreness",
+body_part legs/push/pull/core och days 2 (en note per grupp). Då flyttas styrka för gruppen, och vid ömma ben även
+hårda pass och långpass, automatiskt tills värken släppt. Du behöver inte stryka eller flytta passen själv.
 
 Id: [id 12] är ett planerat pass i schemat, [pass 123] är ett genomfört pass. Ett planerat pass och passet som genomförde det är samma träning, inte två poster.
 Tröskelpuls, maxpuls, vilopuls, zoner och farter räknas fram av appen ur dina data enligt kunskapsbasen. Använd dem som de står.
@@ -87,7 +93,7 @@ def status(uid):
 
 
 def config(uid):
-    c = {"model": "haiku", "comment_new": True}
+    c = {"model": "sonnet", "comment_new": True}
     c.update(db.get(uid, "agent", {}) or {})
     return c
 
@@ -134,7 +140,7 @@ def call(uid, prompt, trigger, system=None):
     if err:
         low = err.lower()
         if "login" in low or "auth" in low or "credential" in low:
-            err = "Claude Code är inte inloggat. Öppna Terminal, kör kommandot claude och logga in med ditt Claude-konto. (%s)" % err[:120]
+            err = "Claude Code är inte inloggat, eller inloggningen har gått ut. Öppna Terminal, kör claude auth login och logga in med ditt Claude-konto. Pacemate behöver inte startas om. (%s)" % err[:120]
         elif "credit" in low or "limit" in low or "quota" in low:
             err = "Månadens kredit för automatiska anrop verkar vara slut eller inte aktiverad i ditt Claude-konto. (%s)" % err[:120]
     db.run("INSERT INTO agent_log(user_id,ts,trigger,model,cost_usd,ok,error) VALUES(?,?,?,?,?,?,?)",
@@ -222,6 +228,13 @@ def context(uid):
         L.append("Tidigare pass: " + "; ".join("[pass %d] %s %s %d min%s%s%s" % (
             a["id"], a["date"][5:], a["name"], a["duration_s"] / 60, (", %.1f km" % (a["distance_m"] / 1000)) if a["distance_m"] else "",
             (", snittpuls %d" % a["avg_hr"]) if a["avg_hr"] else "", (", " + a["structure"]) if a["structure"] else "") for a in prev))
+    sore = analysis.soreness(uid)
+    if sore:
+        L.append("Träningsvärk just nu: " + ", ".join("%s till och med %s" % (analysis.GROUP_LABELS[g].lower(), u) for g, u in sore.items()) + ".")
+    rs = analysis.recent_strength(uid, (today - dt.timedelta(days=4)).isoformat(), today.isoformat())
+    if rs:
+        L.append("Styrka senaste 4 dagarna: " + "; ".join("%s %s" % (d[5:], " + ".join(analysis.GROUP_LABELS[g].lower() for g in sorted(g_)) or "okänt")
+                                                        for d, g_ in sorted(rs.items())) + ".")
     notes = analysis.active_notes(uid)
     if notes:
         L.append("Aktiva noteringar: " + "; ".join("%s%s (nivå %s, till %s)" % (n["text"], (" [%s]" % n["body_part"]) if n["body_part"] else "",
@@ -233,9 +246,10 @@ def _skind(uid, a):
     if a.get("sport") != "strength":
         return ""
     i = analysis.strength_info(uid, a["id"])
-    if i["choice"]:
-        return " (%s, enligt %s)" % (analysis.STRENGTH_LABELS[i["choice"]].lower(), {"du": "dig", "klockan": "klockan", "planen": "planen"}[i["source"]])
-    return " (typ okänd)"
+    if i["groups"]:
+        return " (%s, enligt %s)" % (" + ".join(analysis.GROUP_LABELS[g].lower() for g in i["groups"]),
+                                     {"du": "dig", "klockan": "klockan", "planen": "planen"}[i["source"]])
+    return " (muskelgrupper okända)"
 
 
 def _brief(uid, aid):
@@ -296,7 +310,7 @@ def apply(uid, d):
             sev = max(0, min(3, int(n.get("severity") or 0)))
         except (TypeError, ValueError):
             days, sev = 7, 0
-        kind = n.get("kind") if n.get("kind") in ("injury", "feeling", "info") else "info"
+        kind = n.get("kind") if n.get("kind") in ("injury", "soreness", "feeling", "info") else "info"
         db.run("INSERT INTO notes(user_id,ts,kind,text,body_part,severity,active_until) VALUES(?,?,?,?,?,?,?)",
                (uid, time.time(), kind, str(n["text"])[:300], (str(n["body_part"])[:60] if n.get("body_part") else None), sev,
                 (today + dt.timedelta(days=days)).isoformat()))
@@ -342,7 +356,7 @@ def apply(uid, d):
             date = dt.date.fromisoformat(a["date"]).isoformat()
         except (KeyError, TypeError, ValueError):
             continue
-        if a.get("kind") in ("strength_legs", "strength_upper", "easy", "cross", "rest") and today.isoformat() <= date <= lim:
+        if a.get("kind") in ("strength_legs", "strength_push", "strength_pull", "strength_upper", "easy", "cross", "rest") and today.isoformat() <= date <= lim:
             reqs = [r for r in reqs if not (r["date"] == date and (r["kind"] == a["kind"] or "rest" in (r["kind"], a["kind"])))]
             reqs.append({"date": date, "kind": a["kind"]})
             if a["kind"] == "rest":
@@ -355,8 +369,10 @@ def apply(uid, d):
             aid = int(x["pass"])
         except (KeyError, TypeError, ValueError):
             continue
-        if x.get("kind") in ("legs", "upper", "full", "core", "other") and db.one("SELECT 1 FROM activities WHERE id=? AND user_id=? AND sport='strength'", (aid, uid)):
-            sk[str(aid)] = x["kind"]
+        groups = x.get("groups") if isinstance(x.get("groups"), list) else analysis._norm_groups(x.get("kind"))
+        groups = [g for g in analysis.GROUPS if g in (groups or [])]
+        if groups and db.one("SELECT 1 FROM activities WHERE id=? AND user_id=? AND sport='strength'", (aid, uid)):
+            sk[str(aid)] = groups
             changed.append("styrkepass rättat")
     db.put(uid, "strength_kinds", sk)
     need = bool(d.get("replan")) or bool(changed)     # flyttade och strukna pass ligger kvar vid omplanering

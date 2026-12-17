@@ -52,6 +52,12 @@ def check_rules(sess, ws, label):
             assert (d + dt.timedelta(days=1)).isoformat() not in hard, "%s: två hårda dagar i rad (%s)" % (label, s["date"])
         if s["kind"] == "strength_legs":
             assert (d + dt.timedelta(days=1)).isoformat() not in hard, "%s: tung benstyrka dagen före hårt pass" % label
+    groups = {}
+    for s in sess:
+        groups.setdefault(s["date"], set()).update(analysis.KIND_GROUPS.get(s["kind"], set()))
+    for day, g in groups.items():
+        nxt = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        assert not g & groups.get(nxt, set()), "%s: samma muskelgrupp två dagar i rad (%s)" % (label, day)
     per_day = {}
     for s in sess:
         per_day.setdefault(s["date"], []).append(s)
@@ -233,6 +239,22 @@ def main():
     assert analysis.owed_key_session(UID, qd + dt.timedelta(days=2)) is None, "ersatt pass räknades ändå som skuld"
     db.run("DELETE FROM activities WHERE source_id='komp'")
     print("ok  eget hårt pass efter ett missat räknas som ersättning")
+
+    # --- inplanerat benpass på söndagen före veckan: inga ben på måndagen ---
+    db.run("DELETE FROM plan_sessions WHERE date>=?", ((W - dt.timedelta(days=1)).isoformat(),))
+    sun = (W - dt.timedelta(days=1)).isoformat()
+    db.run("INSERT INTO plan_sessions(user_id,date,sport,kind,title,hard,status,pinned) VALUES(1,?,'strength','strength_legs','Styrka ben',0,'planned',1)", (sun,))
+    planner.build_week(UID, W, W - dt.timedelta(days=2), replan=True)       # veckan läggs på lördagen, före söndagens pass
+    mon_legs = db.q("SELECT id FROM plan_sessions WHERE date=? AND kind='strength_legs' AND status='planned'", (W.isoformat(),))
+    assert not mon_legs, "benstyrka på måndag dagen efter inplanerat benpass på söndag"
+    wk_s = week_sessions(W)
+    for a in wk_s:
+        for b in wk_s:
+            if (dt.date.fromisoformat(b["date"]) - dt.date.fromisoformat(a["date"])).days == 1:
+                assert not analysis.KIND_GROUPS.get(a["kind"], set()) & analysis.KIND_GROUPS.get(b["kind"], set()), \
+                    "samma muskelgrupp två dagar i rad (%s)" % a["date"]
+    db.run("DELETE FROM plan_sessions WHERE date=?", (sun,))
+    print("ok  inplanerat benpass på söndagen ger inga ben på måndagen")
 
     # --- löpband vid halka, vilodagar efter belastning ---
     fake_weather(-1, -6, snow=3.0)

@@ -248,16 +248,68 @@ def main():
     assert "Fysiologi" in ctx and "planerat pass" not in ctx and "Senaste tröskeltest" in ctx
     db.run("DELETE FROM plan_sessions WHERE id=?", (sid,))
 
-    # --- styrkepass: typ från klockans övningsdata, överkropp ersätter aldrig ben ---
-    assert fit.strength_split([{"category": 28}] * 3 + [{"category": 8}] * 4)["kind"] == "legs"
-    assert fit.strength_split([{"category": 0}] * 6 + [{"category": 28}] * 2)["kind"] == "upper"
-    assert fit.strength_split([{"category": 65534}] * 10)["kind"] is None
+    # --- styrkepass: muskelgrupper från klockan och från dig, flera samtidigt ---
+    from server import planner
+    assert fit.strength_split([{"category": 28}] * 3 + [{"category": 8}] * 4)["groups"] == ["legs"]
+    assert fit.strength_split([{"category": 0}] * 6 + [{"category": 30}] * 3)["groups"] == ["push"]
+    assert fit.strength_split([{"category": 23}] * 5 + [{"category": 7}] * 3 + [{"category": 19}] * 3)["groups"] == ["pull", "core"]
+    assert fit.strength_split([{"category": 65534}] * 10)["groups"] == []
     sa = analysis.add_activity(UID, "test", "st1", "strength_training", "Styrka", now - 3600, 3600, None, 110, 140, None, None, {})
-    assert analysis.strength_kind(UID, sa, "strength_legs") == "strength_legs"      # ingen data: planen gäller
-    assert analysis.strength_kind(UID, sa) == "strength_other"                       # oplanerat och okänt: räknas inte som ben
-    db.put(UID, "strength_kinds", {str(sa): "upper"})
-    assert analysis.strength_kind(UID, sa, "strength_legs") == "strength_upper"     # din rättelse går före
-    print("ok  styrkepass: ben/överkropp från klockans övningsdata, rättelse från dig går före")
+    assert analysis.strength_groups(UID, sa) == set()                                  # ingen data, inget planerat: okänt
+    db.put(UID, "strength_kinds", {str(sa): ["push", "core"]})
+    assert analysis.strength_groups(UID, sa) == {"push", "core"} and analysis.strength_info(UID, sa)["source"] == "du"
+    db.put(UID, "strength_kinds", {str(sa): "upper"})                                 # äldre val räknas om
+    assert analysis.strength_groups(UID, sa) == {"push", "pull"}
+    db.run("DELETE FROM activities WHERE id=?", (sa,))
+    print("ok  styrkepass: ben, push, pull och bål från klockan, flera val från dig går före")
+
+    # --- återhämtning: samma muskler inte två dagar i rad, värk i benen stoppar hårda pass ---
+    p = db.get(UID, "profile", {}) or {}
+    p.update({"legs_per_week": 1, "upper_per_week": 2})
+    db.put(UID, "profile", p)
+    ws = planner.monday_of(dt.date.today()) + dt.timedelta(days=7)
+    for wd, groups in ((-3, ["legs"]), (-1, ["push"])):          # ben fredag och push söndag veckan innan
+        t0 = dt.datetime.combine(ws + dt.timedelta(days=wd), dt.time(17, 0))
+        x = analysis.add_activity(UID, "test", "rs%d" % wd, "strength_training", "Styrka", t0.timestamp(), 3000, None, 110, 140, None, None, {}, t0)
+        db.put(UID, "strength_kinds", dict(db.get(UID, "strength_kinds", {}) or {}, **{str(x): groups}))
+    db.run("INSERT INTO notes(user_id,ts,kind,text,body_part,severity,active_until) VALUES(1,0,'soreness','Träningsvärk: ben','legs',1,?)",
+           ((ws + dt.timedelta(days=1)).isoformat(),))
+    db.run("DELETE FROM plan_sessions WHERE date>=?", (ws.isoformat(),))
+    planner.build_week(UID, ws, dt.date.today())
+    wk = db.q("SELECT date, kind, hard FROM plan_sessions WHERE date>=? AND date<=? AND status='planned'", (ws.isoformat(), (ws + dt.timedelta(days=6)).isoformat()))
+    idx = lambda k: [(dt.date.fromisoformat(r["date"]) - ws).days for r in wk if r["kind"] == k]
+    assert idx("strength_push") and idx("strength_pull"), wk
+    assert 0 not in idx("strength_push"), "push dagen efter push"
+    assert all(i >= 2 for i in idx("strength_legs")), "benstyrka medan benen är ömma"
+    assert not [r for r in wk if (r["hard"] or r["kind"] == "long") and r["date"] <= (ws + dt.timedelta(days=1)).isoformat()], "hårt pass med ömma ben"
+    by = {}
+    for r in wk:
+        by.setdefault(r["date"], set()).update(analysis.KIND_GROUPS.get(r["kind"], set()))
+    days = sorted(by)
+    for a, b in zip(days, days[1:]):
+        if (dt.date.fromisoformat(b) - dt.date.fromisoformat(a)).days == 1:
+            assert not (by[a] & by[b]), "samma muskelgrupp två dagar i rad: %s %s" % (a, b)
+    print("ok  återhämtning: push och pull på olika dagar, ingen grupp två dagar i rad, ömma ben ger inga hårda pass eller benpass")
+
+    # --- överkropp på dagar utan löpning, men veckans helt fria dagar lämnas orörda ---
+    db.run("DELETE FROM notes WHERE kind='soreness'")
+    db.run("DELETE FROM plan_sessions WHERE date>=?", (ws.isoformat(),))
+    summ = planner.build_week(UID, ws, dt.date.today())
+    wk = db.q("SELECT date, sport, kind FROM plan_sessions WHERE date>=? AND date<=? AND status='planned'", (ws.isoformat(), (ws + dt.timedelta(days=6)).isoformat()))
+    used = {r["date"] for r in wk}
+    free = 7 - len(used)
+    assert free >= summ["rest_target"], "överkroppen tog en av veckans fria dagar (%d fria, mål %d)" % (free, summ["rest_target"])
+    run_days = {r["date"] for r in wk if r["sport"] == "run"}
+    upper_on_run = [r for r in wk if r["kind"] in ("strength_push", "strength_pull", "strength_upper") and r["date"] in run_days]
+    if upper_on_run:
+        assert free == summ["rest_target"], "överkropp lagd med löpning fast en löpfri dag fanns ledig: %s" % upper_on_run
+    tl = summ.get("timeline")
+    if tl:
+        seg = tl["segments"]
+        assert seg[0]["current"] and seg[-1]["start"] <= tl["race"] <= seg[-1]["end"], seg
+        assert all(a["end"] < b["start"] for a, b in zip(seg, seg[1:])), seg
+    assert summ["phase_info"], "fasen saknar förklaring"
+    print("ok  överkropp på löpfria dagar (%d med löpning), %d helt fria dagar, mål %d" % (len(upper_on_run), free, summ["rest_target"]))
 
     # --- omläsning från arkivet ---
     assert streams.reingest_all(UID) >= 5

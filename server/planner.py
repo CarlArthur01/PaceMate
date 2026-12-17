@@ -17,6 +17,22 @@ PHASE_NAMES = {"grund": "Grundträning", "uppbyggnad": "Uppbyggnad", "specifik":
                "formtoppning": "Formtoppning", "tavling": "Tävlingsvecka", "allman": "Allmän träning"}
 
 
+# Vad varje fas innebär, i samma ordning som koden gör det (build_week, exercises.stage_for). Visas i appen.
+PHASE_INFO = {
+    "grund": "Bygger den aeroba basen. Mest lugn löpning, ett kvalitetspass i veckan som växlar mellan tröskel och backar, "
+             "och ett lugnt långpass. Benstyrkan börjar med tre veckors tillvänjning och går sedan över till tunga lyft.",
+    "uppbyggnad": "Mer och hårdare kvalitet: tröskel och korta snabba intervaller (VO2max). Långpasset blir längre och "
+                  "progressivt varannan vecka. Benstyrkan är tunga lyft med få repetitioner.",
+    "specifik": "Loppfart: intervaller i den fart du ska springa loppet, och långpass med loppfart varannan vecka. "
+                "Benstyrkan går ned till ett underhållspass i veckan så att benen är fräscha till nyckelpassen.",
+    "formtoppning": "Volymen kapas med ungefär en fjärdedel men farten behålls, med korta pass i loppfart. "
+                    "Kroppen hinner ta upp träningen och du blir pigg till loppet.",
+    "tavling": "Loppveckan: kort skärpningspass, extra vila och ingen styrka.",
+    "allman": "Inget lopp inlagt, så träningen hålls allmän och jämn. Lägg till ett mål så räknar schemat baklänges från det.",
+}
+DELOAD_INFO = "Var fjärde vecka är lättare: ungefär en femtedel mindre volym och bara ett lätt tröskelpass, så att kroppen hinner ta upp träningen."
+
+
 def monday_of(d):
     return d - dt.timedelta(days=d.weekday())
 
@@ -47,6 +63,39 @@ def phase_for(goal, week_start):
     return ph, wtr, wtr % 4 == 3
 
 
+def phase_timeline(uid, goal, week_start, deload_now=None):
+    """Faserna från början av den nuvarande fram till loppveckan: [{phase, name, start, end, weeks, deloads, current}].
+    Den nuvarande fasen börjar tidigast den första vecka du hade ett schema i den. Avlastningar visas från veckan och framåt."""
+    if not goal:
+        return None
+    race_week = monday_of(dt.date.fromisoformat(goal["date"]))
+    cur = phase_for(goal, week_start)[0]
+    start = week_start
+    for _ in range(30):
+        if phase_for(goal, start - dt.timedelta(days=7))[0] != cur:
+            break
+        start -= dt.timedelta(days=7)
+    first = db.one("SELECT MIN(week_start) w FROM plan_weeks WHERE user_id=? AND phase=?", (uid, cur))
+    if first and first["w"]:
+        start = max(start, min(week_start, dt.date.fromisoformat(first["w"])))
+    else:
+        start = week_start
+    segs, w = [], start
+    while w <= race_week:
+        ph, _, dl = phase_for(goal, w)
+        if not segs or segs[-1]["phase"] != ph:
+            segs.append({"phase": ph, "name": PHASE_NAMES[ph], "start": w.isoformat(), "weeks": 0, "deloads": [],
+                         "current": ph == cur})
+        segs[-1]["weeks"] += 1
+        segs[-1]["end"] = (w + dt.timedelta(days=6)).isoformat()
+        if w == week_start and deload_now is not None:
+            dl = deload_now          # veckans faktiska beslut: avlastningen kan ha strukits efter sjukdom eller lätta veckor
+        if dl and w >= week_start:
+            segs[-1]["deloads"].append(w.isoformat())
+        w += dt.timedelta(days=7)
+    return {"goal": goal["title"], "race": goal["date"], "segments": segs}
+
+
 def phase_step(uid, phase, week_start):
     """Antal tidigare veckor i samma fas (avlastningsveckor räknas inte). Styr stegringen av passen."""
     n = 0
@@ -70,7 +119,21 @@ def build_week(uid, week_start, today=None, replan=False):
     mhr = analysis.max_hr(uid)
     wx = weather.week_conditions(p, week_start)
     phase, wtr, deload = phase_for(goal, week_start)
-    reasons = []
+    if deload and phase not in ("formtoppning", "tavling"):
+        # Avlastning följer på uppbyggnad. Har du nyss varit sjuk eller tränat lätt är vilan redan tagen: två lätta veckor i rad
+        # bryter ned i stället för att bygga.
+        lb = (week_start - dt.timedelta(days=14)).isoformat()
+        ill = analysis.sick_days(uid, lb, (week_start - dt.timedelta(days=1)).isoformat())
+        l14 = analysis.load_ratio_between(uid, lb, (week_start - dt.timedelta(days=1)).isoformat())
+        if len(ill) >= 3 or (l14 is not None and l14 < 0.85):
+            deload = False
+            reasons_pre = ["Ingen avlastningsvecka nu: %s, så vilan är redan tagen." % (
+                "du var sjuk nyligen" if len(ill) >= 3 else "de senaste två veckorna var lättare än vanligt (%d %% av din normala belastning)" % round(l14 * 100))]
+        else:
+            reasons_pre = []
+    else:
+        reasons_pre = []
+    reasons = list(reasons_pre)
     by = pat.get("by_sport", {})
     A = fitness.anchors(uid, today)
     step = phase_step(uid, phase, week_start)
@@ -253,8 +316,10 @@ def build_week(uid, week_start, today=None, replan=False):
     if sev >= 2 and legs_n:
         reasons.append("Benstyrkan är utbytt mot överkropp och bål tills känningen släppt.")
     # Överkropp för att det är kul: på lugna dagar, utöver veckans tid, så de tar ingen plats från löpningen.
-    for _ in range(upper_n if phase != "tavling" else 0):          # loppveckan: ingen styrka alls
-        u = sessions.strength("strength_upper", phase, step, bool(p.get("has_gym")), upper_txt, minutes=smin)
+    # Två pass delas i push (bröst, axlar, triceps) och pull (rygg, biceps), ett pass tar båda.
+    split = {0: [], 1: ["strength_upper"], 2: ["strength_push", "strength_pull"], 3: ["strength_push", "strength_pull", "strength_push"]}[upper_n]
+    for uk in (split if phase != "tavling" else []):          # loppveckan: ingen styrka alls
+        u = sessions.strength(uk, phase, step, bool(p.get("has_gym")), upper_txt, minutes=smin)
         u["extra"] = True
         S.append(u)
 
@@ -305,7 +370,8 @@ def build_week(uid, week_start, today=None, replan=False):
         for d in done:      # det som faktiskt gjordes avgör: ett lugnt pass som blev intervaller räknas som hårt
             if d["a_hard"] and not d["hard"]:
                 d["hard"], d["kind"] = 1, "quality"
-            if d["sport"] == "strength" and d.get("aid"):      # vad som faktiskt tränades, enligt klockans övningsdata
+            if d["sport"] == "strength" and d.get("aid"):      # vad som faktiskt tränades: ditt val, klockan eller planen
+                d["groups"] = analysis.strength_groups(uid, d["aid"]) or analysis.KIND_GROUPS.get(d["kind"], set())
                 d["kind"] = analysis.strength_kind(uid, d["aid"], d["kind"])
         extra = db.q("SELECT * FROM activities WHERE user_id=? AND duplicate_of IS NULL AND date>=? AND date<=? "
                      "AND id NOT IN (SELECT activity_id FROM plan_sessions WHERE activity_id IS NOT NULL)",
@@ -313,7 +379,8 @@ def build_week(uid, week_start, today=None, replan=False):
         for a in extra:
             k = "long" if a["sport"] == "run" and (a["distance_m"] or 0) >= max(long_km, 8) * 900 and not a["hard"] else \
                 "quality" if a["hard"] else analysis.strength_kind(uid, a["id"]) if a["sport"] == "strength" else "easy"
-            done.append({"date": a["date"], "sport": a["sport"], "kind": k, "hard": 1 if k in ("long", "quality") else 0})
+            done.append({"date": a["date"], "sport": a["sport"], "kind": k, "hard": 1 if k in ("long", "quality") else 0,
+                         "groups": analysis.strength_groups(uid, a["id"]) if a["sport"] == "strength" else set()})
     # pass som användaren eller coachen har flyttat ligger kvar, strukna pass läggs inte tillbaka
     first_day = (week_start + dt.timedelta(days=start_i)).isoformat()
     last_day = (week_start + dt.timedelta(days=6)).isoformat()
@@ -322,7 +389,14 @@ def build_week(uid, week_start, today=None, replan=False):
     skipped = db.q("SELECT * FROM plan_sessions WHERE user_id=? AND date>=? AND date<=? AND status='skipped'",
                    (uid, week_start.isoformat(), last_day))
     for d in list(done) + pinned + skipped:   # ta bort motsvarande pass ur veckans lista
-        # Styrka byts aldrig mellan ben och överkropp: ett överkroppspass ersätter inte benpasset.
+        if d["sport"] == "strength" and d.get("groups") is not None and "id" not in d:
+            # Gjord styrka bockar av de planerade pass vars muskelgrupp tränades: push bockar av push, ben av ben.
+            for g in sorted(d["groups"] - {"core"}):
+                m = next((s for s in S if s["sport"] == "strength" and g in analysis.KIND_GROUPS.get(s["kind"], ())), None)
+                if m:
+                    S.remove(m)
+            continue
+        # Styrka byts aldrig mellan grupper: ett överkroppspass ersätter inte benpasset.
         m = next((s for s in S if s["sport"] == d["sport"] and s["kind"] == d["kind"]), None) or \
             (None if d["sport"] == "strength" else
              next((s for s in S if s["sport"] == d["sport"] and s["kind"] != "race" and bool(s["hard"]) == bool(d["hard"])), None))
@@ -338,9 +412,11 @@ def build_week(uid, week_start, today=None, replan=False):
         if r.get("kind") == "rest":
             continue
         i = (dt.date.fromisoformat(r["date"]) - week_start).days
-        m = next((s for s in S if s["kind"] == r["kind"] and s.get("fixed_day") is None), None)
+        want = {"strength_upper": ("strength_upper", "strength_push", "strength_pull"),
+                "strength_push": ("strength_push", "strength_upper"), "strength_pull": ("strength_pull", "strength_upper")}.get(r["kind"], (r["kind"],))
+        m = next((s for k in want for s in S if s["kind"] == k and s.get("fixed_day") is None), None)
         if not m:
-            if r["kind"] in ("strength_legs", "strength_upper"):
+            if r["kind"] in ("strength_legs", "strength_upper", "strength_push", "strength_pull"):
                 m = sessions.strength(r["kind"], phase, step, bool(p.get("has_gym")), upper_txt,
                                       minutes=max(30, min(60, by.get("strength", {}).get("median_min", 50))))
             elif r["kind"] == "easy":
@@ -397,6 +473,7 @@ def build_week(uid, week_start, today=None, replan=False):
             days[i]["long"] |= d["kind"] == "long"
             days[i]["strength"] = days[i].get("strength") or d["sport"] == "strength"
             days[i]["easy"] = days[i].get("easy") or (d["sport"] != "strength" and not d["hard"])
+            days[i]["ran"] = days[i].get("ran") or d["sport"] == "run"
             days[i]["s"].append(None)
     yday = (week_start - dt.timedelta(days=1)).isoformat()
     prev = db.one("SELECT MAX(hard) h FROM plan_sessions WHERE user_id=? AND date=? AND status IN ('planned','done')", (uid, yday))
@@ -410,11 +487,58 @@ def build_week(uid, week_start, today=None, replan=False):
     rest_days = pat.get("rest_days", []) if pat.get("enough") else []
     treadmill = bool(p.get("has_treadmill", p.get("has_gym")))
 
+    # --- återhämtning per muskelgrupp: faktiska pass (även före veckan) och det som redan lagts in ---
+    hist = analysis.recent_strength(uid, (week_start - dt.timedelta(days=3)).isoformat(), (week_start + dt.timedelta(days=6)).isoformat())
+    # Inplanerad styrka i grannveckorna räknas också: ett benpass på söndag gör måndagen upptagen för benen, och
+    # omvänt när nästa vecka redan är lagd.
+    for x in db.q("SELECT date, kind FROM plan_sessions WHERE user_id=? AND status='planned' AND kind LIKE 'strength%' "
+                  "AND ((date>=? AND date<?) OR (date>? AND date<=?))",
+                  (uid, (week_start - dt.timedelta(days=3)).isoformat(), week_start.isoformat(),
+                   (week_start + dt.timedelta(days=6)).isoformat(), (week_start + dt.timedelta(days=9)).isoformat())):
+        hist.setdefault(x["date"], set()).update(analysis.KIND_GROUPS.get(x["kind"], set()))
+    sore = {g: u for g, u in analysis.soreness(uid, today.isoformat()).items() if u >= week_start.isoformat()}
+    if sore:
+        reasons.append("Träningsvärk i %s: ingen styrka för de musklerna förrän värken släppt%s." % (
+            " och ".join(analysis.GROUP_LABELS[g].lower() for g in sore),
+            ", och inga hårda pass eller långpass så länge benen är ömma" if "legs" in sore else ""))
+
+    def dstr(i):
+        return (week_start + dt.timedelta(days=i)).isoformat()
+
+    def gday(i):
+        """Muskelgrupper som tränats eller planerats dag i (i kan ligga före veckan)."""
+        g = set(hist.get(dstr(i), set()))
+        if 0 <= i < 7:
+            for x in days[i]["s"]:
+                if x is not None and x["sport"] == "strength":
+                    g |= analysis.KIND_GROUPS.get(x["kind"], set())
+        return g
+
+    def sore_on(g, i):
+        return g in sore and dstr(i) <= sore[g]
+
+    def strength_fit(s, d):
+        """None om passet inte får ligga dag d, annars ett avdrag. Samma muskler behöver 48 timmar, benen gärna 72
+        (ACSM 2009: 48–72 h mellan tunga pass för samma muskelgrupp). Ömma muskler tränas inte."""
+        G = analysis.KIND_GROUPS.get(s["kind"], set())
+        if any(sore_on(g, d) for g in G) or G & gday(d) or G & gday(d - 1) or G & gday(d + 1):
+            return None        # samma muskler dagen före eller efter ger under 48 timmars vila: aldrig
+        pen = 0.0
+        if "legs" in G:
+            for off in (-2, 2):
+                if G & gday(d + off):
+                    pen -= 1.5
+        return pen
+
     def pref(s, d):
         if s["kind"] == "long":
             return 2.0 if d == lr_day else 0.6 if d in (5, 6) else 0.0
         w = by.get(s["sport"], {}).get("weekday_pref")
         return w[d] if w else 0.3
+
+    def free_days():
+        """Helt fria dagar i veckan: redan vilade dagar plus dagar utan något pass alls."""
+        return past_rest + len([i for i in range(start_i, 7) if not days[i]["s"] or days[i].get("rest")])
 
     def score(s, d):
         if s.get("fixed_day") is not None:
@@ -423,30 +547,56 @@ def build_week(uid, week_start, today=None, replan=False):
             return -1e9
         day = days[d]
         n = len(day["s"])
-        if s.get("extra"):         # överkropp för att det är kul: lugna dagar, gärna samma dag som en lugn löptur
+        fit = 0.0
+        if s["sport"] == "strength":
+            fit = strength_fit(s, d)
+            if fit is None:
+                return -1e9
+        if s["sport"] == "run" and sore_on("legs", d):
+            if s["hard"] or s["kind"] in ("long", "race"):
+                return -1e9            # ömma ben: inget hårt och inget långpass förrän det släppt
+            fit -= 1.0
+        if s.get("extra"):
+            # Överkropp helst på dagar utan löpning: armar, bröst och rygg tar knappt något från benens återhämtning, så
+            # dagen blir ändå vila för löpningen. Men veckans helt fria dagar (rest_target) lämnas orörda.
             if day.get("rest") or n >= 2 or day.get("strength") or any(x is not None and x["sport"] == "strength" for x in day["s"]):
                 return -1e9
+            if not day["s"] and free_days() <= target_rest:
+                return -1e9
+            cardio = [x for x in day["s"] if x is not None and x["sport"] != "strength"]
+            ran = day["hard"] or day["long"] or day.get("ran") or any(x["sport"] == "run" for x in cardio)
+            cardio = cardio or (day.get("easy") and None in day["s"])
             sc = 0.5
             if day["hard"] or day["long"]:
                 sc -= 6
-            if day.get("easy") or any(x is not None and not x["hard"] and x["sport"] != "strength" for x in day["s"]):
-                sc += 1.5
+            elif ran:
+                sc -= 1.5
+            elif cardio:
+                sc += 0.5          # cykel eller kondition inne: inte löpning, men inte heller fritt
+            else:
+                sc += 2.0
+            if d in rest_days:
+                sc -= 0.5
             if any(x is not None and x.get("extra") for i in (d - 1, d + 1) if 0 <= i < 7 for x in days[i]["s"]):
                 sc -= 1.0
             if (d, s["kind"]) in keep:
                 sc += 2.5
-            return sc
-        sc = pref(s, d)
+            return sc + fit
+        sc = pref(s, d) + fit
         if n >= 2:
             return -1e9
         if n == 1:
             o = day["s"][0]
-            if o is None or (s["sport"] == "strength") == (o["sport"] == "strength"):
+            if o is None:
+                # Redan gjort i dag: ett styrkepass och en löptur får dela dag, men inte två av samma slag.
+                if (s["sport"] == "strength") == bool(day.get("strength")) or day["long"] or s["kind"] in ("long", "race") or (s["hard"] and day["hard"]):
+                    return -1e9
+            elif (s["sport"] == "strength") == (o["sport"] == "strength"):
                 return -1e9
-            if o["kind"] in ("long", "race") or s["kind"] in ("long", "race"):
+            elif o["kind"] in ("long", "race") or s["kind"] in ("long", "race"):
                 return -1e9
             sc -= 2.5
-        pd = days[d - 1] if d > 0 else {"hard": prev_hard, "heavy": False, "long": False}
+        pd = days[d - 1] if d > 0 else {"hard": prev_hard, "heavy": "legs" in gday(-1), "long": False}
         nd = days[d + 1] if d < 6 else {"hard": False, "heavy": False, "long": False}
         if s["hard"]:
             if pd["hard"] or nd["hard"]:
@@ -496,7 +646,28 @@ def build_week(uid, week_start, today=None, replan=False):
             sc += 2.5
         return sc
 
-    order = {"race": 0, "long": 1, "quality": 2, "test": 2, "strength_legs": 3, "strength_upper": 4, "easy": 5, "ride": 6, "cross": 7}
+    # --- vilodagar: antalet styrs av belastning och återhämtning, inte av en fast regel ---
+    ratio = analysis.load_ratio(uid)
+    tired = []
+    if ratio is not None and ratio > 1.3:
+        tired.append("senaste veckans belastning är %d %% av din normala nivå" % round(ratio * 100))
+    if health.get("hrv_low"):
+        tired.append("HRV under baslinjen")
+    if health.get("sleep_low"):
+        tired.append("kort sömn")
+    if sev >= 2:
+        tired.append("känning")
+    if deload:
+        tired.append("avlastningsvecka")
+    target_rest = 2 if tired else 1
+    if phase == "tavling":
+        target_rest = 2
+    past_rest = 0
+    for i in range(start_i):
+        di = (week_start + dt.timedelta(days=i)).isoformat()
+        if not db.one("SELECT 1 FROM activities WHERE user_id=? AND date=? AND duplicate_of IS NULL AND sport!='other'", (uid, di)):
+            past_rest += 1
+    order = {"race": 0, "long": 1, "quality": 2, "test": 2, "strength_legs": 3, "strength_upper": 4, "strength_push": 4, "strength_pull": 4, "easy": 5, "ride": 6, "cross": 7}
     S.sort(key=lambda s: (1 if s.get("extra") else 0, order[s["kind"]]))
     placed, dropped = [], []
     max_place = 99
@@ -538,32 +709,14 @@ def build_week(uid, week_start, today=None, replan=False):
             else:
                 why.append("Prognosen visar %s: välj plogat underlag." % cause)
         if s.get("extra"):
-            why.append("Överkropp för att det är kul, lagt på en lugn dag. Lätt för benen och räknas utöver veckans konditionstid.")
+            alone = not any(x is not None and x is not s for x in day["s"]) and not day.get("easy") and not day["hard"]
+            why.append(("Överkropp på en dag utan löpning, så dagen blir ändå vila för benen. " if alone else
+                        "Överkropp, lagt med ett lugnt pass eftersom veckans fria dagar behövs som hel vila. ") +
+                       "Räknas utöver veckans konditionstid.")
         if s.get("reason_extra"):
             why.insert(0, s["reason_extra"])
         s["reason"] = " ".join(why)
         placed.append(s)
-    # --- vilodagar: antalet styrs av belastning och återhämtning, inte av en fast regel ---
-    ratio = analysis.load_ratio(uid)
-    tired = []
-    if ratio is not None and ratio > 1.3:
-        tired.append("senaste veckans belastning är %d %% av din normala nivå" % round(ratio * 100))
-    if health.get("hrv_low"):
-        tired.append("HRV under baslinjen")
-    if health.get("sleep_low"):
-        tired.append("kort sömn")
-    if sev >= 2:
-        tired.append("känning")
-    if deload:
-        tired.append("avlastningsvecka")
-    target_rest = 2 if tired else 1
-    if phase == "tavling":
-        target_rest = 2
-    past_rest = 0
-    for i in range(start_i):
-        di = (week_start + dt.timedelta(days=i)).isoformat()
-        if not db.one("SELECT 1 FROM activities WHERE user_id=? AND date=? AND duplicate_of IS NULL AND sport!='other'", (uid, di)):
-            past_rest += 1
     empty = [i for i in range(start_i, 7) if i in avail and not days[i]["s"] and not (race_wd is not None and i >= race_wd - 1)]
     extra_n = max(0, min(2, past_rest + len(empty) - target_rest))
     if comp is not None and comp < 0.6:
@@ -595,8 +748,10 @@ def build_week(uid, week_start, today=None, replan=False):
             days[i]["s"].append(x)
             placed.append(x)
     rest_left = past_rest + len([i for i in range(start_i, 7) if not days[i]["s"] or days[i].get("rest")])
-    reasons.append("Vilodagar den här veckan: %d. %s" % (
-        rest_left, "Tävlingsvecka: extra vila så att benen är pigga på loppdagen." if phase == "tavling" else
+    run_rest = len([i for i in range(start_i, 7) if days[i]["s"] and not days[i].get("rest") and not days[i].get("easy") and not days[i]["hard"]
+                    and all(x is not None and x.get("extra") for x in days[i]["s"])])
+    reasons.append("Vilodagar den här veckan: %d%s. %s" % (
+        rest_left, (", plus %d %s med bara överkropp som är vila för löpningen" % (run_rest, "dag" if run_rest == 1 else "dagar")) if run_rest else "", "Tävlingsvecka: extra vila så att benen är pigga på loppdagen." if phase == "tavling" else
         ("Minst två vilodagar eftersom %s." % ", ".join(tired)) if tired else
         "En vilodag räcker: belastningen ligger i nivå med vad du är van vid%s. Lediga dagar utöver den får ett kort återhämtningspass bara om veckans tid annars inte nås, och aldrig dagen före ett hårt pass." % (
             (" (%d %% av din normala nivå)" % round(ratio * 100)) if ratio else "")))
@@ -637,7 +792,9 @@ def build_week(uid, week_start, today=None, replan=False):
     analysis.rematch(uid, week_start.isoformat())
     summary = {"built_on": today.isoformat(), "rest_target": target_rest, "load_ratio": ratio, "phase": phase, "phase_name": PHASE_NAMES[phase], "weeks_to_race": wtr, "deload": deload,
                "reasons": reasons, "hours_target": round(H, 1), "run_km_target": round(week_km, 1),
-               "longest_30d_km": l30, "goal": goal["title"] if goal else None, "ahead": ahead}
+               "longest_30d_km": l30, "goal": goal["title"] if goal else None, "ahead": ahead,
+               "phase_info": PHASE_INFO[phase], "deload_info": DELOAD_INFO, "timeline": phase_timeline(uid, goal, week_start, deload),
+               "legs_per_week": legs_n, "upper_per_week": upper_n}
     db.run("INSERT INTO plan_weeks(user_id,week_start,phase,summary,generated) VALUES(?,?,?,?,?) "
            "ON CONFLICT(user_id,week_start) DO UPDATE SET phase=excluded.phase,summary=excluded.summary,generated=excluded.generated",
            (uid, week_start.isoformat(), phase, json.dumps(summary), time.time()))

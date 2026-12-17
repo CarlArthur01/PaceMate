@@ -15,8 +15,23 @@ let redraw = null;
 window.addEventListener("resize", () => { clearTimeout(redraw && redraw.t); if (redraw) redraw.t = setTimeout(() => { if (typeof redraw === "function") redraw(); }, 180); });
 
 // ---------- Idag ----------
+// Träningsvärk: ett tryck planerar om direkt. Gäller i dag och i morgon, tryck igen för att ta bort.
+function soreBlock(so) {
+  const on = new Set(so.active.map(a => a.group));
+  return `<div class="sore"><p class="small muted" style="margin:14px 0 8px">Träningsvärk? Tryck på det som är ömt så planeras veckan om.</p>
+    <div class="row" style="gap:6px">${so.groups.map(g => `<button class="pill-btn ${on.has(g.group) ? "on" : ""}" data-sore="${g.group}" aria-pressed="${on.has(g.group)}" title="${esc(g.hint)}">${esc(g.label)}</button>`).join("")}</div>
+    ${so.active.length ? `<p class="small muted" style="margin-top:8px">Ömt: ${so.active.map(a => esc(a.label.toLowerCase()) + " till " + fmtDate(a.until)).join(", ")}. Ingen styrka för det${on.has("legs") ? ", inga hårda pass eller långpass" : ""} tills dess.</p>` : ""}</div>`;
+}
+function bindSore(root) {
+  root.querySelectorAll("[data-sore]").forEach(b => b.onclick = async () => {
+    const on = b.classList.contains("on");
+    try { await api("/api/soreness", "POST", { group: b.dataset.sore, on: !on }); toast(on ? "Borttaget. Veckan är uppdaterad." : "Noterat. Veckan är omplanerad."); route(); }
+    catch (e) { toast(e.message); }
+  });
+}
+
 async function viewToday() {
-  const d = await api("/api/today");
+  const [d, so] = await Promise.all([api("/api/today"), api("/api/soreness").catch(() => null)]);
   const s = d.sessions.find(x => x.status === "planned") || d.sessions[0], w = d.week, r = d.readiness;
   let hero;
   const act = d.activities[d.activities.length - 1];
@@ -48,7 +63,7 @@ async function viewToday() {
   let h = `<div class="pagehead"><div><h1>${cap(longDate(d.date))}</h1><div class="sub">${esc(wx(d.weather))}${d.goal ? " · " + d.goal.days + " dagar till " + esc(d.goal.title) : ""}</div></div></div>`;
   if (!d.has_data) h += `<div class="card"><h3>Koppla din klocka så blir allt det här ditt eget</h3><p>Just nu bygger schemat på dina inställningar. Med dina pass synkade läser appen av hur du tränar och visar formkurva, zoner och insikter.</p><a class="btn" href="#installningar">Koppla Garmin eller Wahoo</a></div>`;
   h += `<div class="cols"><div class="c8">${hero}</div>
-    <div class="card c4"><h3>Dagsläge</h3><div class="status l${r.level}" style="margin-top:8px"><i></i>${esc(r.label)}</div><ul class="why">${r.why.map(x => `<li class="${x.t}">${esc(x.s)}</li>`).join("")}</ul></div>
+    <div class="card c4"><h3>Dagsläge</h3><div class="status l${r.level}" style="margin-top:8px"><i></i>${esc(r.label)}</div><ul class="why">${r.why.map(x => `<li class="${x.t}">${esc(x.s)}</li>`).join("")}</ul>${so ? soreBlock(so) : ""}</div>
     <div class="card c8"><h3>Veckan</h3><p class="sub">${w.done} av ${w.planned} planerade pass gjorda</p>
       <div class="cols" style="margin:0"><div class="c6"><div class="meter"><i style="width:${pct(w.hours_done, w.hours_plan)}%"></i></div><span class="small"><b>${k1(w.hours_done)} h</b> av ${k1(w.hours_plan || 0)} h träning</span></div>
       <div class="c6"><div class="meter"><i style="width:${pct(w.run_km_done, w.run_km_plan)}%"></i></div><span class="small"><b>${k1(w.run_km_done)} km</b> av ${k1(w.run_km_plan || 0)} km löpning</span></div></div>
@@ -58,6 +73,7 @@ async function viewToday() {
   h += `<div class="cols" style="margin-top:26px"><div class="card c8"><h3>Träningstid per vecka</h3><p class="sub">Timmar de senaste åtta veckorna, per träningsform</p><div id="c_weeks"></div></div>
     <div class="card c4"><h3>HRV</h3><p class="sub">Nattvärde senaste två veckorna, millisekunder</p><div id="c_hrv"></div></div></div>`;
   main.innerHTML = h;
+  bindSore(main);
   redraw = () => {
     C.bars($("#c_weeks"), { labels: d.weeks.map(x => fmtDate(x.start)), tips: d.weeks.map(x => "Vecka " + fmtDate(x.start)), height: 190, fmt: v => C.num(v) + " h",
       series: [["run", "Löpning"], ["ride", "Cykling"], ["strength", "Styrka"], ["other", "Övrigt"]].map(([k, n]) => ({ name: n, color: SPORTC[k], values: d.weeks.map(x => x.hours[k]) })).filter(z => z.values.some(v => v > 0)) });
@@ -83,6 +99,7 @@ async function viewWeek() {
   let h = `<div class="pagehead"><div><h1>Vecka ${fmtDate(w.week_start)} till ${fmtDate(addDays(w.week_start, 6))}</h1>
     <div class="sub">${s ? esc(s.phase_name) + (s.deload ? ", avlastning" : "") + ". " + all.length + " pass, " + fmtDur(mins) + (s.run_km_target ? ", " + k1(s.run_km_target) + " km löpning" : "") + "." : "Ingen plan finns för den här veckan."}</div></div>
     <div class="row"><button class="ghost" id="prev">Föregående</button>${isCurrent ? "" : '<button class="ghost" id="now">Den här veckan</button>'}<button class="ghost" id="next">Nästa</button>${isCurrent ? '<button class="ghost" id="replan">Planera om</button>' : ""}</div></div>`;
+  h += phaseCard(s, w.week_start);
   h += '<div class="week">' + w.days.map(d => {
     const cls = d.date === w.today ? "today" : d.date < w.today ? "past" : "", matched = new Set(d.sessions.map(x => x.activity_id).filter(Boolean));
     const sess = d.sessions.map(x => {
@@ -95,8 +112,9 @@ async function viewWeek() {
       <div class="body">${sess || (acts ? "" : '<div class="rest">Vila</div>')}${acts}</div></section>`;
   }).join("") + "</div>";
   h += `<div class="legend"><span><i style="background:${C.LEVEL[0]}"></i>Lugnt</span><span><i style="background:${C.LEVEL[1]}"></i>Tröskel och loppfart</span><span><i style="background:${C.LEVEL[2]}"></i>Hårt</span><span><i style="background:${C.SPORT.ride}"></i>Cykel</span><span><i style="background:${C.SPORT.strength}"></i>Styrka</span><span><i class="okmark"></i>Gjort</span></div>`;
-  if (s && s.reasons.length) h += `<h2>Så har veckan planerats</h2><div class="card"><ul class="why">${s.reasons.map(r => "<li>" + esc(r) + "</li>").join("")}</ul></div>`;
+  if (s && s.reasons.length) h += `<h2 id="why">Så har veckan planerats</h2><div class="card"><ul class="why">${s.reasons.map(r => "<li>" + esc(r) + "</li>").join("")}</ul></div>`;
   main.innerHTML = h; redraw = null;
+  if ($("#towhy")) $("#towhy").onclick = () => { const t = $("#why"); t.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); t.setAttribute("tabindex", "-1"); t.focus({ preventScroll: true }); };
   $("#prev").onclick = () => { S.weekStart = addDays(S.weekStart, -7); route(); };
   $("#next").onclick = () => { S.weekStart = addDays(S.weekStart, 7); route(); };
   if ($("#now")) $("#now").onclick = () => { S.weekStart = null; route(); };
@@ -266,3 +284,28 @@ function viewMore() {
 
 Object.assign(ROUTES, { idag: viewToday, vecka: viewWeek, analys: viewAnalysis, pass: viewPass, mer: viewMore });
 route().then(() => { flushQueue(); setTimeout(warmCache, 1500); });
+
+// Fasen: var du är på vägen mot loppet, vad fasen innebär och vad som kommer sedan.
+function phaseCard(s, ws) {
+  if (!s) return "";
+  const tl = s.timeline, extra = [];
+  if (s.legs_per_week != null) extra.push(s.legs_per_week + " benpass" + (s.upper_per_week ? " och " + s.upper_per_week + " överkroppspass" : "") + " i veckan");
+  if (s.weeks_to_race != null && s.weeks_to_race > 0) extra.push(s.weeks_to_race + " veckor kvar till loppveckan");
+  let h = `<section class="card phase" aria-labelledby="phase-h"><div class="phase-top"><div><div class="kicker">Fas just nu</div>
+    <h2 id="phase-h">${esc(s.phase_name)}${s.deload ? ", avlastningsvecka" : ""}</h2></div>${extra.length ? `<p class="small muted">${esc(extra.join(". "))}.</p>` : ""}</div>
+    <p class="phase-info">${esc(s.phase_info || "")}${s.deload ? " " + esc(s.deload_info || "") : ""}</p>`;
+  if (tl && tl.segments.length) {
+    const total = tl.segments.reduce((a, g) => a + g.weeks, 0);
+    const at = Math.round((new Date(ws + "T12:00:00") - new Date(tl.segments[0].start + "T12:00:00")) / 864e5 / 7);
+    const pos = Math.min(100, Math.max(0, 100 * (at + 0.5) / total));
+    const deloads = tl.segments.flatMap(g => g.deloads);
+    const nxt = tl.segments.find(g => g.start > ws);
+    h += `<div class="phasebar" role="img" aria-label="${esc("Faserna fram till " + tl.goal + ". Du är i " + s.phase_name + ".")}">
+      ${tl.segments.map(g => `<span class="seg ${g.current ? "on" : ""}" style="flex-grow:${g.weeks}"></span>`).join("")}
+      ${deloads.map(d => { const i = Math.round((new Date(d + "T12:00:00") - new Date(tl.segments[0].start + "T12:00:00")) / 864e5 / 7); return `<i class="dl" style="left:${100 * (i + 0.5) / total}%"></i>`; }).join("")}
+      <b class="now" style="left:${pos}%"></b></div>
+    <details class="phaseall"><summary>Alla faser fram till loppet</summary><ol class="phaselist">${tl.segments.map(g => `<li class="${g.current ? "on" : ""}"><span class="n">${esc(g.name)}</span><span class="d">${fmtDate(g.start)} till ${fmtDate(g.end)}</span><span class="w">${g.weeks} ${g.weeks === 1 ? "vecka" : "veckor"}</span></li>`).join("")}</ol></details>
+    <p class="small muted">${nxt ? esc("Nästa fas: " + nxt.name + " från " + longDate(nxt.start) + ". ") : ""}${deloads.length ? esc("Avlastning veckorna " + deloads.map(fmtDate).join(", ") + ". ") : ""}${esc(tl.goal)} ${esc(longDate(tl.race))}. Datumen är en prognos och räknas baklänges från loppet.</p>`;
+  }
+  return h + `${s.reasons && s.reasons.length ? `<button class="quiet phase-why" id="towhy">Så har den här veckan planerats</button>` : ""}</section>`;
+}

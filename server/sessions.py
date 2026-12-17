@@ -253,6 +253,12 @@ def strength(kind, phase, step, gym=True, avoid=None, minutes=None):
     if kind == "strength_legs":
         title = "Styrka ben: " + stage
         purpose = "löpekonomi och tåliga ben. Tung styrka gör varje löpsteg billigare och skyddar mot överbelastning."
+    elif kind == "strength_push":
+        title = "Styrka push: bröst, axlar, triceps"
+        purpose = "pressande överkropp och bål. Lätt för benen."
+    elif kind == "strength_pull":
+        title = "Styrka pull: rygg, biceps"
+        purpose = "dragande överkropp, hållning och bål. Lätt för benen."
     else:
         title = "Styrka överkropp och bål"
         purpose = "hållning och bålstabilitet så att löpsteget håller ihop när du blir trött. Lätt för benen."

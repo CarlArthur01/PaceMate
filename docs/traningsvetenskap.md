@@ -213,3 +213,22 @@ Värdena räknas om varje gång appen behöver dem, ur all sekunddata. Ett test 
   mer än 12 % långsammare än tröskelfart (oftast mätfel), räknas bort.
 - **Kontroll:** puls mot fart i jämna 5-minutersblock de senaste 6 veckorna. Den visar vilken puls du brukar ha i
   30-minutersfart. Avviker den 5 slag eller mer från tröskelpulsen säger appen till och föreslår ett nytt test.
+
+
+## 12. Styrka per muskelgrupp och träningsvärk (2026-12-06)
+
+- Styrkepass märks med muskelgrupper: ben, push (bröst, axlar, triceps), pull (rygg, biceps) och bål. Ett pass kan ha
+  flera. Ditt eget val går före klockans övningsigenkänning, som går före det planerade passet.
+- Samma muskelgrupp tränas inte två dagar i rad, och benen helst med minst tre dygns mellanrum. Rekommendationen är
+  48–72 timmar mellan tunga pass för samma muskelgrupp. [ACSM 2009, Med Sci Sports Exerc 41(3):687–708]
+  Regeln räknar på faktiska datum, så ett benpass på fredag påverkar måndagen i nästa vecka. Bålen räknas inte, den tål
+  tätare träning.
+- Två överkroppspass i veckan delas i ett push- och ett pullpass. Ett pass tar båda.
+- Träningsvärk (snabbvalet på Idag-sidan eller en notering från coachen) spärrar styrka för den muskelgruppen så länge
+  den gäller: dagen den rapporteras och dagen efter, eftersom värken toppar 1–3 dygn efter passet. Ömma ben spärrar dessutom hårda löppass och långpass, som flyttas eller blir
+  lugn distans. Vid träningsvärk ändras löpsteget och kraftutvecklingen sjunker, så lugn löpning går bra men
+  kvalitetspass ger sämre utdelning och högre skaderisk. [Cheung m.fl. 2003, Sports Med 33(2):145–164]
+- Dagar du var sjuk räknas inte som missade pass, och ett pass som gjordes en eller två dagar tidigare eller senare räknas
+  som gjort. Annars drar en förkylning ned de kommande veckorna i onödan.
+- Avlastningsveckan (var fjärde vecka) hoppas över om du nyss varit sjuk eller de två senaste veckorna var lättare än 85 %
+  av din normala belastning. Vilan är då redan tagen, och två lätta veckor i rad bryter ned i stället för att bygga.

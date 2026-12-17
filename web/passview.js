@@ -501,11 +501,12 @@ const PV = (() => {
     const verdict = verdictCard(a) + (a.sport === "strength" ? exercisesCard(a) : "");
     let skind = "";
     if (a.sport === "strength") {
-      const si = a.strength || {}, det = si.detected, opts = [["legs", "Ben"], ["upper", "Överkropp"], ["full", "Helkropp"], ["core", "Bål"]];
+      const si = a.strength || {}, det = si.detected, sel = new Set(si.groups || []);
+      const opts = [["legs", "Ben", "knäböj, marklyft, utfall"], ["push", "Push", "bröst, axlar, triceps"], ["pull", "Pull", "rygg, biceps"], ["core", "Bål", "mage, planka"]];
       const src = si.source === "du" ? "Angivet av dig." : si.source === "klockan" ? "Förvalt från klockans övningsigenkänning. Ändra om det blev fel." : si.source === "planen" ? "Förvalt från det planerade passet." : "Klockan kunde inte avgöra det. Välj vad du körde.";
-      skind = `<div class="card pv-skind"><h3>Vad körde du?</h3><p class="sub">Styr hur resten av veckan planeras: ett benpass räknas som veckans benstyrka, överkropp och bål gör det inte.</p>
-        <div class="seg" role="group" aria-label="Typ av styrkepass">${opts.map(([k, n]) => `<button data-sk="${k}" class="${si.choice === k ? "on" : ""}" aria-pressed="${si.choice === k}">${n}</button>`).join("")}</div>
-        <p class="small muted pv-sksrc" id="pv-sksrc">${src}${det && (det.legs || det.upper || det.core) ? ` Klockan kände igen ${det.legs} set ben, ${det.upper} set överkropp och ${det.core} set bål.` : ""}</p></div>`;
+      skind = `<div class="card pv-skind"><h3>Vad körde du?</h3><p class="sub">Välj alla som stämmer. Appen lägger inte samma muskler två dagar i rad, och benen helst med tre dygns mellanrum.</p>
+        <div class="row" style="gap:6px">${opts.map(([k, n, h]) => `<button class="pill-btn ${sel.has(k) ? "on" : ""}" data-sk="${k}" aria-pressed="${sel.has(k)}" title="${h}">${n}<span>${h}</span></button>`).join("")}</div>
+        <p class="small muted pv-sksrc" id="pv-sksrc">${src}${det && (det.legs || det.upper || det.core) ? ` Klockan kände igen ${det.legs} set ben, ${det.push ?? "?"} push, ${det.pull ?? "?"} pull och ${det.core} bål.` : ""}</p></div>`;
     }
     const metrics = !a.metrics.length ? "" : `<div class="card pv-more"><details><summary><h3>Fler mätvärden från klockan <span class="muted">(${a.metrics.length})</span></h3></summary><div class="kpis pv-mkpis">${a.metrics.map(m => `<div class="kpi"><b>${esc(m.v)}</b><span>${esc(m.k)}</span></div>`).join("")}</div></details></div>`;
     if (!d.available || !d.t || d.t.length < 10) {
@@ -555,13 +556,15 @@ const PV = (() => {
   }
   function wireStrength(id) {
     main.querySelectorAll("[data-sk]").forEach(b => b.onclick = async () => {
-      const k = b.classList.contains("on") ? null : b.dataset.sk;      // tryck igen för att ångra
+      b.classList.toggle("on");
+      const groups = [...main.querySelectorAll("[data-sk].on")].map(x => x.dataset.sk);
       try {
-        const r = await api("/api/strengthkind/" + id, "POST", { kind: k });
-        main.querySelectorAll("[data-sk]").forEach(x => { const on = x.dataset.sk === r.choice; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
-        $("#pv-sksrc").textContent = r.source === "du" ? "Angivet av dig. Veckan är uppdaterad." : "Ditt val är borttaget. Klockans gissning gäller igen.";
+        const r = await api("/api/strengthkind/" + id, "POST", { groups });
+        const sel = new Set(r.groups);
+        main.querySelectorAll("[data-sk]").forEach(x => { x.classList.toggle("on", sel.has(x.dataset.sk)); x.setAttribute("aria-pressed", sel.has(x.dataset.sk)); });
+        $("#pv-sksrc").textContent = r.source === "du" ? "Angivet av dig. Veckan är uppdaterad." : "Inget valt. Klockans gissning gäller igen.";
         toast("Sparat. Veckan är uppdaterad.");
-      } catch (e) { toast(e.message); }
+      } catch (e) { b.classList.toggle("on"); toast(e.message); }
     });
   }
   function wireBack() {

@@ -360,13 +360,27 @@ def add_activity(uid, source, source_id, sport, name, start_utc, duration_s, dis
     return aid
 
 
-STRENGTH_KINDS = {"legs": "strength_legs", "full": "strength_legs", "upper": "strength_upper", "core": "strength_other", "other": "strength_other"}
-STRENGTH_LABELS = {"legs": "Ben", "upper": "Överkropp", "full": "Helkropp", "core": "Bål"}
+# Muskelgrupper för styrkepass. Core räknas inte i återhämtningsreglerna: bålen tål att tränas oftare.
+GROUPS = ("legs", "push", "pull", "core")
+GROUP_LABELS = {"legs": "Ben", "push": "Push", "pull": "Pull", "core": "Bål"}
+GROUP_HINTS = {"legs": "knäböj, marklyft, utfall, vader", "push": "bröst, axlar, triceps", "pull": "rygg, biceps", "core": "mage, sidoplanka, rotation"}
+KIND_GROUPS = {"strength_legs": {"legs"}, "strength_push": {"push"}, "strength_pull": {"pull"}, "strength_upper": {"push", "pull"}}
+_OLD = {"legs": ["legs"], "full": ["legs", "push", "pull"], "upper": ["push", "pull"], "core": ["core"], "other": []}
+STRENGTH_LABELS = GROUP_LABELS          # bakåtkompatibelt namn
+
+
+def _norm_groups(v):
+    """Sparat val till lista av grupper. Äldre val (en sträng) räknas om."""
+    if isinstance(v, str):
+        return list(_OLD.get(v, [v] if v in GROUPS else []))
+    if isinstance(v, list):
+        return [g for g in GROUPS if g in v]
+    return None
 
 
 def strength_info(uid, aid):
-    """Vad ett styrkepass var och varifrån uppgiften kommer: du, klockans övningsdata eller planen."""
-    own = (db.get(uid, "strength_kinds", {}) or {}).get(str(aid))
+    """Vilka muskelgrupper ett styrkepass tränade och varifrån uppgiften kommer: du, klockan eller planen."""
+    own = _norm_groups((db.get(uid, "strength_kinds", {}) or {}).get(str(aid)))
     det = None
     r = db.one("SELECT summary FROM activity_streams WHERE activity_id=? AND status='ok'", (aid,))
     try:
@@ -374,31 +388,70 @@ def strength_info(uid, aid):
     except ValueError:
         pass
     plan = db.one("SELECT kind FROM plan_sessions WHERE activity_id=?", (aid,))
-    if own in STRENGTH_LABELS:
-        choice, src = own, "du"
-    elif det and det.get("kind"):
-        choice, src = det["kind"], "klockan"
-    elif plan and plan["kind"] in ("strength_legs", "strength_upper"):
-        choice, src = ("legs" if plan["kind"] == "strength_legs" else "upper"), "planen"
+    if own:
+        groups, src = own, "du"
+    elif det and det.get("groups"):
+        groups, src = [g for g in GROUPS if g in det["groups"]], "klockan"
+    elif plan and plan["kind"] in KIND_GROUPS:
+        groups, src = [g for g in GROUPS if g in KIND_GROUPS[plan["kind"]]], "planen"
     else:
-        choice, src = None, None
-    return {"choice": choice, "source": src, "detected": det}
+        groups, src = [], None
+    return {"groups": groups, "source": src, "detected": det}
+
+
+def strength_groups(uid, aid):
+    return set(strength_info(uid, aid)["groups"])
 
 
 def strength_kind(uid, aid, planned=None):
-    """strength_legs, strength_upper eller strength_other. Ordning: din eller coachens rättelse, klockans övningsdata,
-    det planerade passet. Ett pass som inte går att avgöra räknas inte som varken ben eller överkropp."""
-    o = (db.get(uid, "strength_kinds", {}) or {}).get(str(aid))
-    if o in STRENGTH_KINDS:
-        return STRENGTH_KINDS[o]
-    try:
-        r = db.one("SELECT summary FROM activity_streams WHERE activity_id=? AND status='ok'", (aid,))
-        k = (json.loads(r["summary"]).get("strength") or {}).get("kind") if r and r["summary"] else None
-    except ValueError:
-        k = None
-    if k:
-        return STRENGTH_KINDS[k]
-    return planned if planned in ("strength_legs", "strength_upper") else "strength_other"
+    """Huvudtyp för äldre kod: strength_legs om benen tränades, annars push/pull/upper, annars strength_other."""
+    g = strength_groups(uid, aid) or (KIND_GROUPS.get(planned) or set())
+    if "legs" in g:
+        return "strength_legs"
+    if {"push", "pull"} <= g:
+        return "strength_upper"
+    if "push" in g:
+        return "strength_push"
+    if "pull" in g:
+        return "strength_pull"
+    return "strength_other"
+
+
+def recent_strength(uid, start, end):
+    """{datum: grupper} för styrkepass från start till end (inklusive), ur det du faktiskt gjort."""
+    out = {}
+    for a in db.q("SELECT id, date FROM activities WHERE user_id=? AND sport='strength' AND duplicate_of IS NULL AND date>=? AND date<=?",
+                  (uid, start, end)):
+        g = strength_groups(uid, a["id"]) - {"core"}
+        out.setdefault(a["date"], set()).update(g)
+    return out
+
+
+SORE_WORDS = {"legs": ("ben", "lår", "vad", "säte", "rumpa", "hamstring"), "push": ("bröst", "triceps", "axl", "push"),
+              "pull": ("rygg", "biceps", "pull", "lats"), "core": ("bål", "mage")}
+
+
+def soreness_groups_of_note(n):
+    txt = ((n["text"] or "") + " " + (n["body_part"] or "")).lower()
+    if n["kind"] != "soreness" and "träningsv" not in txt:
+        return []
+    bp = (n["body_part"] or "").lower()
+    return [g for g in GROUPS if bp == g] or [g for g, ws in SORE_WORDS.items() if any(w in txt for w in ws)]
+
+
+def soreness(uid, on=None):
+    """{grupp: sista dag} för aktiv träningsvärk. Från snabbvalet (kind soreness) eller en notering som nämner träningsvärk."""
+    out = {}
+    on = on or dt.date.today().isoformat()
+    for n in active_notes(uid, on):
+        until = n["active_until"] or "9999"
+        if (n["ts"] or 0) > 1e9:          # värken toppar 1–3 dygn efter passet: räkna från rapporten, högst dagen efter
+            until = min(until, (dt.date.fromtimestamp(n["ts"]) + dt.timedelta(days=1)).isoformat())
+        if until < on:
+            continue
+        for g in soreness_groups_of_note(n):
+            out[g] = max(out.get(g, ""), until)
+    return out
 
 
 def match_plan(uid, aid):
@@ -562,13 +615,50 @@ def active_notes(uid, on=None):
                 (uid, on))
 
 
+ILL_WORDS = ("sjuk", "förkyl", "feber", "halsont", "influensa", "covid", "magsjuk", "snor", "hosta")
+
+
+def sick_days(uid, since, until):
+    """Datum som täcks av en notering om sjukdom (förkylning, feber och liknande)."""
+    out = set()
+    for n in db.q("SELECT ts, text, active_until FROM notes WHERE user_id=? AND (active_until IS NULL OR active_until>=?)", (uid, since)):
+        txt = (n["text"] or "").lower()
+        if not any(w in txt for w in ILL_WORDS) or "inte längre sjuk" in txt or "symtomfri" in txt:
+            continue
+        d = max(dt.date.fromisoformat(since), dt.date.fromtimestamp(n["ts"] or 0))
+        end = dt.date.fromisoformat(min(n["active_until"] or until, until))
+        while d <= end:
+            out.add(d.isoformat())
+            d += dt.timedelta(days=1)
+    return out
+
+
 def compliance(uid, days=14):
+    """Andel planerade pass som gjordes. Dagar du var sjuk räknas inte, och ett pass som gjordes en eller två dagar
+    tidigare eller senare (samma träningsform) räknas som gjort."""
     since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     today = dt.date.today().isoformat()
-    rows = db.q("SELECT status FROM plan_sessions WHERE user_id=? AND date>=? AND date<? AND status IN ('done','missed')", (uid, since, today))
-    if len(rows) < 4:
+    rows = db.q("SELECT id, date, sport, status FROM plan_sessions WHERE user_id=? AND date>=? AND date<? AND status IN ('done','missed')", (uid, since, today))
+    sick = sick_days(uid, since, today)
+    used = {r["activity_id"] for r in db.q("SELECT activity_id FROM plan_sessions WHERE user_id=? AND activity_id IS NOT NULL", (uid,))}
+    free = db.q("SELECT id, date, sport FROM activities WHERE user_id=? AND duplicate_of IS NULL AND date>=?", (uid, since))
+    free = [a for a in free if a["id"] not in used]
+    n = ok = 0
+    for r in rows:
+        if r["status"] == "missed" and r["date"] in sick:
+            continue
+        n += 1
+        if r["status"] == "done":
+            ok += 1
+            continue
+        d = dt.date.fromisoformat(r["date"])
+        m = next((a for a in free if norm_sport(a["sport"]) == r["sport"] and abs((dt.date.fromisoformat(a["date"]) - d).days) <= 2), None)
+        if m:
+            free.remove(m)
+            ok += 1
+    if n < 4:
         return None
-    return round(sum(1 for r in rows if r["status"] == "done") / len(rows), 2)
+    return round(ok / n, 2)
 
 
 def load_ratio(uid):
@@ -581,6 +671,18 @@ def load_ratio(uid):
     base = sum(r["l"] or 0 for r in rows) / 42.0
     recent = sum(r["l"] or 0 for r in rows if r["date"] > week) / 7.0
     return round(recent / base, 2) if base > 0 else None
+
+
+def load_ratio_between(uid, start, end):
+    """Belastning per dag mellan start och end, delat med snittet för de 42 dagarna före start."""
+    s = dt.date.fromisoformat(start)
+    base_from = (s - dt.timedelta(days=42)).isoformat()
+    b = db.one("SELECT COALESCE(SUM(load),0) l, COUNT(DISTINCT date) n FROM activities WHERE user_id=? AND duplicate_of IS NULL AND date>=? AND date<?", (uid, base_from, start))
+    r = db.one("SELECT COALESCE(SUM(load),0) l FROM activities WHERE user_id=? AND duplicate_of IS NULL AND date>=? AND date<=?", (uid, start, end))
+    if not b or b["n"] < 8 or not b["l"]:
+        return None
+    days = (dt.date.fromisoformat(end) - s).days + 1
+    return round((r["l"] / days) / (b["l"] / 42.0), 2)
 
 
 def day_reliability(uid, days=42):

@@ -25,7 +25,7 @@ KIND = {0: "aktiv", 1: "vila", 2: "uppvärmning", 3: "nedvarvning", 4: "återhä
 WORK_KINDS = ("aktiv", "intervall")
 ROUND = {"hr": 0, "cad": 0, "pw": 0, "temp": 0, "v": 3, "dist": 1, "alt": 1, "lat": 6, "lon": 6}
 MAX_ROWS = 300            # högsta antal rader coachen får per begäran
-VERSION = 5               # höjs när analysen ändras, då läses sparade FIT-filer om
+VERSION = 7               # höjs när analysen ändras, då läses sparade FIT-filer om
 _bg_lock = threading.Lock()
 
 
@@ -221,6 +221,11 @@ def seg(cols, s, e):
     alt = _vals(cols, "alt", i, j)
     if len(alt) > 2:
         out["gain"] = round(sum(max(0, b - a) for a, b in zip(alt, alt[1:]) if abs(b - a) < 5))
+        a0 = _mean(_vals(cols, "alt", i, min(j, i + 5)))            # snitt av några punkter i början och slutet: mindre brus
+        a1 = _mean(_vals(cols, "alt", max(i, j - 5), j))
+        out["alt_start"], out["alt_end"] = round(a0, 1), round(a1, 1)
+        if out.get("dist") and out["dist"] > 50:
+            out["grade"] = round((a1 - a0) / out["dist"] * 100, 1)   # medellutning i procent, positiv uppför
     return out
 
 
@@ -504,6 +509,10 @@ def _work_line(w, sport, n=None):
         p.append("första/andra halvan %s / %s" % (_pace(w["v_first"], sport), _pace(w["v_second"], sport)))
     if w.get("v_cv") is not None:
         p.append("tempovariation %.1f %%" % w["v_cv"])
+    if w.get("grade") is not None:
+        p.append("höjd %+.0f m (%.0f → %.0f), lutning %+.1f %%" % (w["alt_end"] - w["alt_start"], w["alt_start"], w["alt_end"], w["grade"]))
+    elif w.get("gain"):
+        p.append("stigning %d m" % w["gain"])
     if w.get("cad"):
         p.append("kadens %d" % w["cad"])
     if w.get("pw"):
@@ -559,7 +568,7 @@ def detail_text(uid, aid):
     if S.get("decoupling_pct") is not None:
         L.append("Pulsdrift: %+.1f %% (%s mot %s)." % (S["decoupling_pct"], _work_line(S["halves"][0], sport), _work_line(S["halves"][1], sport)))
     step = max(60, int(math.ceil((cols["t"][-1] + 1) / float(MAX_ROWS) / 60.0)) * 60)
-    L.append("Översikt per %d s (min: puls, fart, kadens%s):" % (step, ", watt" if cols.get("pw") else ""))
+    L.append("Översikt per %d s (min: puls, fart, kadens%s):" % (step, (", watt" if cols.get("pw") else "") + (", höjd m" if cols.get("alt") else "")))
     L.append("; ".join(_row_text(cols, s, step, sport, minutes=True) for s in range(0, cols["t"][-1] + 1, step)))
     return "\n".join(L)
 
@@ -571,11 +580,14 @@ def _row_text(cols, s, step, sport, minutes=False):
     v = _vals(cols, "v", i, j)
     cad = _vals(cols, "cad", i, j)
     pw = _vals(cols, "pw", i, j)
+    alt = _vals(cols, "alt", i, j)
     head = ("%d" % (s // 60)) if minutes else _dur(s)
     parts = [str(round(_mean(hr))) if hr else "-", _pace(_mean(v), sport).replace("/km", "") if v else "-",
              str(round(_mean(cad))) if cad else "-"]
     if cols.get("pw"):
         parts.append(str(round(_mean(pw))) if pw else "-")
+    if cols.get("alt"):
+        parts.append(("%.0f" % _mean(alt)) if alt else "-")
     return head + ": " + " ".join(parts)
 
 
@@ -591,7 +603,7 @@ def window(uid, aid, s, e, step=None):
     if e <= s:
         return "Tomt tidsintervall."
     step = max(1, int(step or 1), int(math.ceil((e - s) / float(MAX_ROWS))))
-    L = ["PASS %d %s–%s, var %d s (tid: puls, fart, kadens%s):" % (aid, _dur(s), _dur(e), step, ", watt" if cols.get("pw") else "")]
+    L = ["PASS %d %s–%s, var %d s (tid: puls, fart, kadens%s):" % (aid, _dur(s), _dur(e), step, (", watt" if cols.get("pw") else "") + (", höjd m" if cols.get("alt") else ""))]
     L.append("; ".join(_row_text(cols, x, step, sport) for x in range(s, e, step)))
     return "\n".join(L)
 

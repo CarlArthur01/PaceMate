@@ -88,6 +88,18 @@ LIB = {
     "tahav1": {"name": "Enbens tåhävning på trappsteg", "muscles": "Vad, hälsena", "log": True,
                "how": ["Stå på ett ben med trampdynan på kanten, håll i väggen för balans.", "Upp på 1–2 s, håll en sekund.", "Ned på 3 s till under kanten. Ryggsäck när 12 blir lätt."],
                "mistake": "Halva rörelser.", "alt": "Tåhävning med båda benen"},
+    "tricepspress": {"name": "Tricepspress i kabel eller med hantel", "muscles": "Triceps", "log": True,
+                     "how": ["Armbågarna intill kroppen och stilla.", "Sträck armarna helt utan att armbågarna glider framåt.",
+                             "Sänk kontrollerat tillbaka till ungefär 90 grader."],
+                     "mistake": "Armbågarna flyger ut och axlarna tar över. Sänk vikten.", "alt": "Dips med fötterna på en bänk"},
+    "facepull": {"name": "Face pull", "muscles": "Bakre axlar, rotatorkuff, övre rygg", "log": True,
+                 "how": ["Repet i ögonhöjd, tummarna mot dig.", "Dra repet mot ansiktet och för isär händerna så att armbågarna hamnar högt.",
+                         "Håll 1 s och släpp kontrollerat."],
+                 "mistake": "Du lutar dig bakåt och drar med ryggen. Stå stadigt och ta lättare vikt.", "alt": "Omvända flyes med hantlar"},
+    "bicepscurl": {"name": "Bicepscurl med hantlar", "muscles": "Biceps, underarmar", "log": True,
+                   "how": ["Stå rakt med armarna längs sidorna.", "Böj i armbågen utan att gunga med kroppen.",
+                           "Sänk långsamt hela vägen ned."],
+                   "mistake": "Du svingar vikten med ryggen. Sänk vikten.", "alt": "Curl med skivstång eller kabel"},
     "armhavning": {"name": "Armhävningar", "muscles": "Bröst, axlar, triceps, bål", "log": False,
                    "how": ["Händerna strax bredare än axlarna, kroppen som en planka.", "Sänk bröstet till golvet.", "Pressa upp. Fötterna på en stol när det blir lätt."],
                    "mistake": "Höften hänger eller sticker upp.", "alt": "Armhävningar från knä"},
@@ -162,6 +174,30 @@ def program(kind, stage, gym=True, minutes=50):
         rows = plyo[:1] + rows + plyo[1:] if stage != "tillvänjning" else rows + plyo      # hopp först när du är utvilad
         if gym and not short:
             rows.append(_row("pallof", 3, "10 per sida", "45 s", "håll 2 s framme"))
+    elif kind == "strength_push":       # bröst, axlar, triceps, plus bål
+        if gym:
+            rows += [_row("bank", *_rx(stage, "upper")), _row("axelpress", *_rx(stage, "upper")),
+                     _row("armhavning", 3, "max minus 2", "60 s", "fötterna högt när 15 blir lätt"),
+                     _row("tricepspress", 3, "10–12", "60 s", "2 repetitioner kvar"),
+                     _row("sidoplanka", 3, "30–40 s per sida", "30 s", "rak linje från huvud till fot"),
+                     _row("knalyft", 3, "10", "45 s", "utan att gunga")]
+        else:
+            rows += [_row("armhavning", 4, "max minus 2", "90 s", "fötterna högt när 15 blir lätt"),
+                     _row("sidoplanka", 3, "30–40 s per sida", "30 s", "rak linje")]
+        if short:
+            rows = rows[:3] + rows[4:5]
+    elif kind == "strength_pull":       # rygg, bakre axlar, biceps, plus bål
+        if gym:
+            rows += [_row("chins", *_rx(stage, "upper")), _row("rodd", *_rx(stage, "upper")),
+                     _row("facepull", 3, "12–15", "60 s", "lätt, fokus på hållningen"),
+                     _row("bicepscurl", 3, "10–12", "60 s", "2 repetitioner kvar"),
+                     _row("pallof", 3, "10 per sida", "45 s", "håll 2 s framme"),
+                     _row("copenhagen", 2, "20 s per sida", "45 s", "knät på bänken först, sedan foten")]
+        else:
+            rows += [_row("bandrodd", 4, "10", "60 s", "kläm ihop skulderbladen 1 s"),
+                     _row("copenhagen", 2, "20 s per sida", "45 s", "knät på en stol")]
+        if short:
+            rows = rows[:3] + rows[4:5]
     else:
         if gym:
             rows += [_row("chins", *_rx(stage, "upper")), _row("bank", *_rx(stage, "upper")), _row("rodd", *_rx(stage, "upper")),
